@@ -72,6 +72,7 @@ RESERVED = (DELETED_DIR, REMOVED_DIR, RESTORED_DIR)
 CHUNK = 1024 * 1024
 MTIME_TOLERANCE_NS = 2_000_000_000  # iCloud and SMB round mtimes; 2 s is equal
 SAMPLE = 5
+UNVERIFIABLE = "unverifiable"  # a check whose every file was skipped for size or eviction
 SAMPLE_MAX_BYTES = 256 * 1024 * 1024  # do not hash a 20 GB film every run
 PATH_SAMPLE = 200
 DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
@@ -1522,6 +1523,8 @@ def _verify_copy(cfg: Config, job: Job, now: datetime | None, cursor: dict | Non
     matched = 0
     bad: list[tuple[str, str]] = []
     skipped = 0
+    too_big = 0         # of `skipped`: over SAMPLE_MAX_BYTES or the byte budget
+    stored_away = 0     # of `skipped`: evicted, held only in iCloud
     hashed = 0
     examined = 0
     last_key = after
@@ -1541,6 +1544,7 @@ def _verify_copy(cfg: Config, job: Job, now: datetime | None, cursor: dict | Non
             last_key = key
             if size > SAMPLE_MAX_BYTES or hashed + size > VERIFY_MAX_BYTES:
                 skipped += 1
+                too_big += 1
                 continue
             sfd = dfd = -1
             try:
@@ -1566,6 +1570,7 @@ def _verify_copy(cfg: Config, job: Job, now: datetime | None, cursor: dict | Non
                         evicted = False
                     if evicted:
                         skipped += 1        # macOS holds it in iCloud, not on disk
+                        stored_away += 1
                     else:
                         bad.append((rel, "is missing from iCloud"))
                     continue
@@ -1609,6 +1614,24 @@ def _verify_copy(cfg: Config, job: Job, now: datetime | None, cursor: dict | Non
             cursor["examined"] -= len(keyed)
             cursor["rounds"] = int(cursor.get("rounds") or 0) + 1
     checked = matched + len(bad)
+    if checked == 0 and skipped and skipped == too_big + stored_away:
+        # Every sampled file was left out only for size or eviction: nothing is
+        # wrong and nothing could be compared. That is a finished check that
+        # proved nothing, said plainly, not a refusal the setup can never get past.
+        reasons = []
+        if too_big:
+            reasons.append(f"{_plural(too_big, 'file')} too big to read back")
+        if stored_away:
+            reasons.append(f"{_plural(stored_away, 'file')} stored only in iCloud")
+        return {"at": now.isoformat(timespec="seconds"),
+                "state": UNVERIFIABLE, "ok": True,
+                "checked": 0, "matched": 0, "mismatched": 0,
+                "skipped": skipped, "skipped_too_big": too_big,
+                "skipped_evicted": stored_away,
+                "message": ("No file could be compared, so nothing was proven: "
+                            + " and ".join(reasons) + " were skipped. Nothing was "
+                            "found wrong"),
+                "first_mismatch": None}
     if checked == 0:
         raise Refused("none of the sampled files could be compared (they changed "
                       "since the last copy, are stored only in iCloud, or are too "

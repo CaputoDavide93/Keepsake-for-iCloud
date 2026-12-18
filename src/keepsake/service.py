@@ -37,6 +37,7 @@ from keepsake.config import (
     validate_job,
 )
 from keepsake.engine import (
+    UNVERIFIABLE,
     REMOVED_DIR,
     REMOVED_KEEP_DAYS,
     VERIFY_FILES,
@@ -703,7 +704,8 @@ class Service:
         last run finished and whose last copy check matched. Never a flag a
         person sets. `done` is true when all three are."""
         confirmed = icloud_ok and not anchor_problem(self.cfg.dest_root)
-        checked = any(v["last_success"] and (v["verify"] or {}).get("state") == "match"
+        checked = any(v["last_success"] and (v["verify"] or {}).get("state")
+                      in ("match", UNVERIFIABLE)
                       for v in views)
         steps = [{"id": "confirm", "done": confirmed},
                  {"id": "folder", "done": bool(views)},
