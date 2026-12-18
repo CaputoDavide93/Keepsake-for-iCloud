@@ -37,6 +37,18 @@ class FirstRun(Base):
         self.assertEqual(result["state"], "mismatch")
         self.assertEqual(self.steps()[0][2], False)
 
+    def test_a_check_that_skipped_every_file_for_size_still_ticks_the_step(self):
+        from unittest import mock
+
+        from keepsake import engine
+        self.add()
+        self.svc.run_next()
+        with mock.patch.object(engine, "SAMPLE_MAX_BYTES", 1):
+            result = self.svc.verify_job("photos")
+        self.assertEqual(result["state"], "unverifiable")
+        self.assertIn("too big", result["message"])
+        self.assertEqual(self.steps()[0][2], True)
+
     def test_removing_the_folder_unticks_it(self):
         self.add()
         self.svc.run_next()

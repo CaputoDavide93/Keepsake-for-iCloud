@@ -151,8 +151,30 @@ class VerifyTests(Base):
     def test_big_files_are_skipped(self):
         self.run_it()
         with mock.patch.object(syncer, "SAMPLE_MAX_BYTES", 10):
-            with self.assertRaises(Refused):
-                verify_copy(self.cfg, self.job, NOW)
+            v = verify_copy(self.cfg, self.job, NOW)
+        # Every file skipped only for size: a finished check that proved nothing,
+        # said so, not a refusal and not "all match".
+        self.assertEqual((v["state"], v["checked"], v["skipped"], v["skipped_too_big"]),
+                         ("unverifiable", 0, 10, 10))
+        self.assertTrue(v["ok"])
+        self.assertIn("too big", v["message"])
+        self.assertNotIn("all match", v["message"])
+
+    def test_all_files_evicted_is_an_unverifiable_check_not_a_refusal(self):
+        self.run_it()
+        for p in list((self.dest / "2025").glob("*.jpg")):
+            p.rename(p.with_name(f".{p.name}.icloud"))
+        v = verify_copy(self.cfg, self.job, NOW)
+        self.assertEqual((v["state"], v["checked"], v["skipped_evicted"]),
+                         ("unverifiable", 0, v["skipped"]))
+        self.assertIn("stored only in iCloud", v["message"])
+
+    def test_a_mix_with_a_changed_file_is_still_refused(self):
+        self.run_it()
+        for p in self.src.rglob("*.jpg"):
+            os.utime(p, (1_700_009_000, 1_700_009_000))   # edited since: not benign
+        with self.assertRaises(Refused):
+            verify_copy(self.cfg, self.job, NOW)
 
     def test_refused_before_any_run(self):
         with self.assertRaises(Refused) as ctx:

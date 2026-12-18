@@ -39,6 +39,7 @@ from keepsake.config import (
 from keepsake.engine import (
     REMOVED_DIR,
     REMOVED_KEEP_DAYS,
+    UNVERIFIABLE,
     VERIFY_FILES,
     PreviewReport,
     Refused,
@@ -382,6 +383,8 @@ class Service:
         # is true it stays true, whatever happens to the folders afterwards.
         self.setup: Dict[str, Any] = load_json(cfg.setup_file, {})
         self.wake = threading.Event()
+        self.jobs_error = ""                    # why jobs.json cannot be used, else ""
+        self._jobs_alerted = ""                 # the jobs_error already alerted on
         self.verify_lock = threading.Lock()     # one "check a copy" at a time
         self.restore_lock = threading.Lock()    # one restore at a time (cap and reserve checks)
         self.last_beat = time.monotonic()
@@ -440,11 +443,31 @@ class Service:
         atomic_write_json(self.cfg.state_file, self.state)
 
     def _jobs(self) -> List[Job]:
+        """The jobs for READING. An unusable jobs.json reads as no jobs here, but
+        `jobs_error` then holds the reason (status and the stale check show it).
+        Anything that writes the file must use `_jobs_for_write`."""
         try:
-            return self.store.load()
+            jobs = self.store.load()
         except ConfigError as exc:
             logger.error("jobs.json refused: %s", exc)
+            self.jobs_error = str(exc)
             return []
+        self.jobs_error = ""
+        return jobs
+
+    def _jobs_for_write(self) -> List[Job]:
+        """The jobs, or a refusal. An unusable jobs.json is never treated as an
+        empty list: saving that would overwrite every job in it."""
+        try:
+            jobs = self.store.load()
+        except ConfigError as exc:
+            logger.error("jobs.json refused: %s", exc)
+            self.jobs_error = str(exc)
+            raise ConfigError(
+                f"jobs.json cannot be used ({exc}), so nothing was changed. Mend "
+                f"or move that file in the data folder, then try again") from exc
+        self.jobs_error = ""
+        return jobs
 
     def today(self) -> str:
         """The current day in the configured time zone, as YYYY-MM-DD."""
@@ -616,6 +639,9 @@ class Service:
         now = self.clock()
         paused = self.gated()
         out = []
+        if self.jobs_error:
+            out.append({"job": "jobs.json", "reason": f"cannot be used, so no folder "
+                        f"is listed or synced: {self.jobs_error}"})
         for job in jobs:
             if not job.enabled:
                 continue
@@ -659,6 +685,7 @@ class Service:
                 "jobs": views,
                 "attention": attn,
                 "attention_count": len(attn),
+                "jobs_error": self.jobs_error,
                 "running": self.running if self.running_kind == "sync" else None,
                 "pause": self.pause_view(),
                 "first_run": self.first_run(views, icloud_ok),
@@ -677,7 +704,8 @@ class Service:
         last run finished and whose last copy check matched. Never a flag a
         person sets. `done` is true when all three are."""
         confirmed = icloud_ok and not anchor_problem(self.cfg.dest_root)
-        checked = any(v["last_success"] and (v["verify"] or {}).get("state") == "match"
+        checked = any(v["last_success"] and (v["verify"] or {}).get("state")
+                      in ("match", UNVERIFIABLE)
                       for v in views)
         steps = [{"id": "confirm", "done": confirmed},
                  {"id": "folder", "done": bool(views)},
@@ -993,7 +1021,7 @@ class Service:
             if name in self.builtin_roots:
                 raise ConfigError(f"{name!r} is built in (KEEPSAKE_ROOTS in the compose "
                                   f"file), so it can only be removed there")
-            using = sorted(j.name for j in self._jobs() if j.root == name)
+            using = sorted(j.name for j in self._jobs_for_write() if j.root == name)
             if using:
                 raise ConfigError(
                     f"the folder job {using[0]!r} still keeps folders from {name!r}"
@@ -1365,7 +1393,7 @@ class Service:
             # stored before this existed has no value and stays off until set.
             data = {**data, "auto_check": DEFAULT_AUTO_CHECK}
         with self.lock:
-            jobs = self._jobs()
+            jobs = self._jobs_for_write()
             job = validate_job(data, self.cfg, jobs)
             problem = self._group_problem(job)
             if problem:
@@ -1387,7 +1415,7 @@ class Service:
         if not isinstance(data, dict):
             raise ConfigError("the job must be a JSON object")
         with self.lock:
-            jobs = self._jobs()
+            jobs = self._jobs_for_write()
             current = self._find(name)
             if self.running == current.name:
                 raise ConfigError(f"{current.name!r} is running; change it when it "
@@ -1409,6 +1437,7 @@ class Service:
 
     def remove_job(self, name: str, delete_copy: Any = False) -> str:
         with self.lock:
+            remaining = self._jobs_for_write()
             job = self._find(name)
             if self.running == job.name:
                 raise ConfigError(f"{job.name!r} is running; remove it when it "
@@ -1418,7 +1447,7 @@ class Service:
                                   if n != job.name]
             self.previews.pop(job.name, None)
             self.scheduled.discard(job.name)
-            self.store.save([j for j in self._jobs() if j.name != job.name])
+            self.store.save([j for j in remaining if j.name != job.name])
             self.state.pop(job.name, None)
             self._save_state()
             (self.cfg.manifest_dir / f"{job.name}.json").unlink(missing_ok=True)
@@ -1533,10 +1562,15 @@ class Service:
         with self.lock:
             self.queue = [q for q in self.queue if q[0] != name]
             self.running, self.progress, self.track = None, "", None
-            self._record(job, report)
+            events = self._record(job, report)
+        for event in events:    # after the lock: a slow channel must not hold it
+            self.notify(event)
         return True
 
-    def _record(self, job: Job, report: RunReport) -> None:
+    def _record(self, job: Job, report: RunReport) -> List[Dict[str, Any]]:
+        """Write the run into the state (call with `self.lock` held) and return
+        the alerts to send. The caller sends them once the lock is released."""
+        events: List[Dict[str, Any]] = []
         st = self.state.setdefault(job.name, {})
         kept = st.get("dest_bytes", 0)
         kept_evicted = st.get("evicted")
@@ -1571,22 +1605,23 @@ class Service:
         if report.result != "ok" and report.error != before \
                 and not report.cancelled and "failed" in self.cfg.notify_on:
             st["notified_error"] = report.error
-            self.notify({"event": "failed", "job": job.name,
-                         "result": report.result, "message": report.error,
-                         "at": report.started})
+            events.append({"event": "failed", "job": job.name,
+                           "result": report.result, "message": report.error,
+                           "at": report.started})
         elif report.result == "ok" and (before or st.get("stale_alerted")):
             was_stale = st.pop("stale_alerted", None)
             st.pop("notified_error", None)
             if "recovered" in self.cfg.notify_on:
-                self.notify({"event": "recovered", "job": job.name,
-                             "message": ("a run succeeded again after no success "
-                                         "since " + was_stale["since"][:10]
-                                         if isinstance(was_stale, dict)
-                                         else "the last run succeeded"),
-                             "at": report.started})
+                events.append({"event": "recovered", "job": job.name,
+                               "message": ("a run succeeded again after no success "
+                                           "since " + was_stale["since"][:10]
+                                           if isinstance(was_stale, dict)
+                                           else "the last run succeeded"),
+                               "at": report.started})
         if report.result == "ok":
             st.pop("stale_alerted", None)
         self._save_state()
+        return events
 
     def check_stale(self) -> None:
         """Alert, once per outage, when a folder has had no successful run for
@@ -1594,9 +1629,24 @@ class Service:
         heals it sends the recovery message (see `_record`). The marker lives in
         the state file, so a restart does not repeat the alert."""
         now = self.clock()
+        jobs = self._jobs()
+        if self.jobs_error:
+            # An unusable jobs.json is not "no folders": silence here would hide
+            # that nothing is being backed up. Alert once per distinct reason.
+            if self._jobs_alerted != self.jobs_error:
+                self._jobs_alerted = self.jobs_error
+                message = (f"jobs.json cannot be used, so no folder is backed up: "
+                           f"{self.jobs_error}")
+                self.log_activity(message, "", "error")
+                if "failed" in self.cfg.notify_on:
+                    self.notify({"event": "failed", "job": "jobs.json",
+                                 "message": message,
+                                 "at": now.isoformat(timespec="seconds")})
+            return
+        self._jobs_alerted = ""
         if self.gated():
             return      # a paused folder is waiting, not silent: no stale alert
-        for job in self._jobs():
+        for job in jobs:
             if not job.enabled or job.stale_days <= 0:
                 continue
             with self.lock:

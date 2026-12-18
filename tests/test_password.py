@@ -206,6 +206,67 @@ class PasswordApi(ApiBase):
         self.assertEqual(self.login(Client(self.port), NEW), 200)
 
 
+class UnusablePasswordFile(unittest.TestCase):
+    """A password.json that exists but cannot be used must refuse every login."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self._tmp.name)
+        self.path = self.dir / auth.FILE_NAME
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def store(self, env="the-env-password"):
+        return PasswordStore(self.dir, env)
+
+    def test_corrupt_empty_and_hashless_files_refuse_every_login(self):
+        for text in ("{not json", "", "[]", '{"v": 1}', '{"hash": ""}'):
+            with self.subTest(text=text):
+                self.path.write_text(text)
+                store = self.store()
+                self.assertTrue(store.configured, "the page must still ask for a login")
+                self.assertTrue(store.stored)
+                self.assertFalse(store.verify("the-env-password"))
+                self.assertFalse(store.verify(""))
+
+    def test_an_unreadable_file_refuses_and_says_why(self):
+        self.path.write_text("{}")
+        store = self.store()
+        with mock.patch.object(Path, "read_text", side_effect=PermissionError("no")):
+            cap = Capture()
+            logging.getLogger("keepsake.auth").addHandler(cap)
+            try:
+                self.assertFalse(store.verify("the-env-password"))
+            finally:
+                logging.getLogger("keepsake.auth").removeHandler(cap)
+        self.assertTrue(any("password.json" in line and "cannot be read" in line
+                            for line in cap.lines), cap.lines)
+
+    def test_no_env_password_and_a_broken_file_is_not_open_access(self):
+        self.path.write_text("{not json")
+        store = self.store(env="")
+        self.assertTrue(store.configured)
+        self.assertFalse(store.verify(""))
+
+    def test_the_failure_is_not_cached(self):
+        self.path.write_text("{not json")
+        store = self.store()
+        self.assertFalse(store.verify("the-env-password"))
+        self.path.write_text(json.dumps(make_record(NEW)))
+        self.assertTrue(store.verify(NEW))
+        self.assertFalse(store.verify("the-env-password"))
+
+    def test_a_missing_file_still_uses_the_env_password(self):
+        store = self.store()
+        self.assertTrue(store.verify("the-env-password"))
+
+    def test_reset_replaces_a_broken_file(self):
+        self.path.write_text("{not json")
+        self.store().set(NEW)
+        self.assertTrue(self.store().verify(NEW))
+
+
 class ResetCommand(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()

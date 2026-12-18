@@ -49,6 +49,7 @@ import secrets
 import shutil
 import stat as statmod
 import time
+import unicodedata
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
@@ -69,9 +70,22 @@ DELETED_DIR = ".deleted"
 REMOVED_DIR = ".removed"
 RESTORED_DIR = ".restored"
 RESERVED = (DELETED_DIR, REMOVED_DIR, RESTORED_DIR)
+_RESERVED_FOLDED = frozenset(n.casefold() for n in (*RESERVED, OWNER_FILE))
+
+
+def is_reserved_name(name: str) -> bool:
+    """Is this top-level name one Keepsake keeps for itself? APFS and the iCloud
+    folder ignore letter case, so `.DELETED` is `.deleted` there."""
+    return name.casefold() in _RESERVED_FOLDED
+
+
+def _fold(name: str) -> str:
+    """The name as a case-insensitive, normalisation-insensitive volume sees it."""
+    return unicodedata.normalize("NFC", name).casefold()
 CHUNK = 1024 * 1024
 MTIME_TOLERANCE_NS = 2_000_000_000  # iCloud and SMB round mtimes; 2 s is equal
 SAMPLE = 5
+UNVERIFIABLE = "unverifiable"  # a check whose every file was skipped for size or eviction
 SAMPLE_MAX_BYTES = 256 * 1024 * 1024  # do not hash a 20 GB film every run
 PATH_SAMPLE = 200
 DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
@@ -184,18 +198,32 @@ def scan_source(src_fd: int, patterns: list[str], report: RunReport,
                 except OSError:
                     report.unreadable_dirs += 1
                     continue
-                for entry in entries:
+                kept: dict[str, str] = {}   # folded name -> name, for what is copied
+                for entry in sorted(entries, key=lambda e: e.name):
                     rel = f"{rel_dir}/{entry.name}" if rel_dir else entry.name
                     try:
                         if entry.is_symlink() or is_excluded(rel, patterns):
                             continue
-                        if entry.is_dir(follow_symlinks=False):
-                            stack.append((rel, os.open(entry.name, DIRFLAGS, dir_fd=dfd)))
-                        elif entry.is_file(follow_symlinks=False):
+                        is_dir = entry.is_dir(follow_symlinks=False)
+                        if not is_dir:
+                            if not entry.is_file(follow_symlinks=False):
+                                continue
                             if is_secret_name(entry.name):
                                 if len(report.secrets_skipped) < 10:
                                     report.secrets_skipped.append(rel)
                                 continue
+                        other = kept.setdefault(_fold(entry.name), entry.name)
+                        if other != entry.name:
+                            where = f"{rel_dir!r}" if rel_dir else "its top level"
+                            raise Refused(
+                                f"the source holds {other!r} and {entry.name!r} in "
+                                f"{where}: names that differ only by letter case are "
+                                f"the same name on a Mac volume and would overwrite "
+                                f"each other. Nothing was changed. Rename or exclude "
+                                f"one of them", guard="source")
+                        if is_dir:
+                            stack.append((rel, os.open(entry.name, DIRFLAGS, dir_fd=dfd)))
+                        else:
                             st = entry.stat(follow_symlinks=False)
                             out[rel] = (st.st_size, st.st_mtime_ns)
                             trk.add(rel_dir, 1, st.st_size)
@@ -243,7 +271,7 @@ def scan_dest(job_fd: int, report: RunReport, clean: bool = True,
                     continue
                 for entry in entries:
                     rel = f"{rel_dir}/{entry.name}" if rel_dir else entry.name
-                    if not rel_dir and (entry.name in RESERVED or entry.name == OWNER_FILE):
+                    if not rel_dir and is_reserved_name(entry.name):
                         continue
                     try:
                         if entry.is_symlink():
@@ -576,7 +604,7 @@ def prune_empty_dirs(job_fd: int) -> None:
     symlink. The job's reserved folders are left alone."""
     def walk(dfd: int, top: bool) -> None:
         for name in os.listdir(dfd):
-            if top and name in RESERVED:
+            if top and is_reserved_name(name):
                 continue
             try:
                 st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
@@ -877,7 +905,7 @@ def _plan_sync(cfg: Config, job: Job, report: RunReport, accept_shrink: bool,
                       f"emptied share looks exactly like this); the iCloud copy "
                       f"was left alone", guard="source")
     clash = sorted({r.split("/")[0] for r in source
-                    if r.split("/")[0] in RESERVED or r.split("/")[0] == OWNER_FILE})
+                    if is_reserved_name(r.split("/")[0])})
     if clash:
         raise Refused(f"the source holds {clash[0]!r} at its top level, a name "
                       f"Keepsake keeps for its own use in the iCloud folder; "
@@ -1522,6 +1550,8 @@ def _verify_copy(cfg: Config, job: Job, now: datetime | None, cursor: dict | Non
     matched = 0
     bad: list[tuple[str, str]] = []
     skipped = 0
+    too_big = 0         # of `skipped`: over SAMPLE_MAX_BYTES or the byte budget
+    stored_away = 0     # of `skipped`: evicted, held only in iCloud
     hashed = 0
     examined = 0
     last_key = after
@@ -1541,6 +1571,7 @@ def _verify_copy(cfg: Config, job: Job, now: datetime | None, cursor: dict | Non
             last_key = key
             if size > SAMPLE_MAX_BYTES or hashed + size > VERIFY_MAX_BYTES:
                 skipped += 1
+                too_big += 1
                 continue
             sfd = dfd = -1
             try:
@@ -1566,6 +1597,7 @@ def _verify_copy(cfg: Config, job: Job, now: datetime | None, cursor: dict | Non
                         evicted = False
                     if evicted:
                         skipped += 1        # macOS holds it in iCloud, not on disk
+                        stored_away += 1
                     else:
                         bad.append((rel, "is missing from iCloud"))
                     continue
@@ -1609,6 +1641,24 @@ def _verify_copy(cfg: Config, job: Job, now: datetime | None, cursor: dict | Non
             cursor["examined"] -= len(keyed)
             cursor["rounds"] = int(cursor.get("rounds") or 0) + 1
     checked = matched + len(bad)
+    if checked == 0 and skipped and skipped == too_big + stored_away:
+        # Every sampled file was left out only for size or eviction: nothing is
+        # wrong and nothing could be compared. That is a finished check that
+        # proved nothing, said plainly, not a refusal the setup can never get past.
+        reasons = []
+        if too_big:
+            reasons.append(f"{_plural(too_big, 'file')} too big to read back")
+        if stored_away:
+            reasons.append(f"{_plural(stored_away, 'file')} stored only in iCloud")
+        return {"at": now.isoformat(timespec="seconds"),
+                "state": UNVERIFIABLE, "ok": True,
+                "checked": 0, "matched": 0, "mismatched": 0,
+                "skipped": skipped, "skipped_too_big": too_big,
+                "skipped_evicted": stored_away,
+                "message": ("No file could be compared, so nothing was proven: "
+                            + " and ".join(reasons) + " were skipped. Nothing was "
+                            "found wrong"),
+                "first_mismatch": None}
     if checked == 0:
         raise Refused("none of the sampled files could be compared (they changed "
                       "since the last copy, are stored only in iCloud, or are too "
