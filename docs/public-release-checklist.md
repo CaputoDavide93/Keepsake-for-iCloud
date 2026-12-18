@@ -97,10 +97,10 @@ GitHub API results below were read with `gh api` on that day.
   with
   `gh api -i repos/CaputoDavide93/Keepsake-for-iCloud/private-vulnerability-reporting`.
   Check the policy with
-  `grep -F -e 'security/advisories/new' -e '17005686+CaputoDavide93@users.noreply.github.com' SECURITY.md`.
+  `grep -F 'security/advisories/new' SECURITY.md`, and confirm it holds no e-mail address.
 
   Today: private vulnerability reporting is not enabled. `SECURITY.md` has the
-  advisory URL and the public contact address; the advisory URL works only after
+  advisory URL and no e-mail address; the advisory URL works only after
   private vulnerability reporting is enabled.
 
 - [ ] **Enable secret scanning and push protection.** Use **Settings → Security

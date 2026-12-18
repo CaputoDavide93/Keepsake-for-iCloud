@@ -4,8 +4,8 @@
 
 Please report vulnerabilities privately via
 [GitHub Security Advisories](https://github.com/CaputoDavide93/Keepsake-for-iCloud/security/advisories/new)
-rather than opening a public issue, or write to 17005686+CaputoDavide93@users.noreply.github.com. You should
-get a response within a week.
+rather than opening a public issue (**Security** tab, then **Report a vulnerability**).
+You should get a response within a week.
 
 ## Data handling
 

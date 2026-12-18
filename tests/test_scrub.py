@@ -43,8 +43,9 @@ class WithoutPrivateFile(unittest.TestCase):
         self.assertTrue(self.hits("Davide", "tests/test_x.py"))
         self.assertFalse(self.hits("Made with love by Davide Caputo", "README.md"))
 
-    def test_the_public_contact_address_is_allowed(self):
-        self.assertFalse(self.hits("write to 17005686+CaputoDavide93@users.noreply.github.com", "SECURITY.md"))
+    def test_no_contact_address_is_allowed(self):
+        self.assertTrue(self.hits("write to someone@example.com", "SECURITY.md"))
+        self.assertFalse(self.hits("committed by noreply@github.com", "SECURITY.md"))
 
     def test_generic_text_is_clean(self):
         self.assertFalse(self.hits("roots = /sources, icloud = /icloud, 127.0.0.1"))

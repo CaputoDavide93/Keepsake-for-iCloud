@@ -46,8 +46,8 @@ DENY_CODE = [
 ]
 CODE_DIRS = ("src/", "tests/", "config/", "scripts/")
 CODE_FILES = ("Dockerfile", "docker-compose.yml", ".env.example", "Makefile")
-# The contact address is the one public e-mail allowed.
-ALLOWED = ("17005686+CaputoDavide93@users.noreply.github.com", "noreply@github.com")
+# No e-mail address is allowed in the repository, except GitHub's own noreply address.
+ALLOWED = ("noreply@github.com",)
 EXEMPT = ("tools/scrub.py", "tests/test_scrub.py", "tests/test_hygiene.py", "LICENSE")
 SKIP_SUFFIX = (".png", ".jpg", ".ico", ".woff", ".woff2", ".gz", ".zip", ".pyc")
 SKIP_DIRS = (".git/", ".venv/", "node_modules/", "__pycache__/", "build/", "dist/")
