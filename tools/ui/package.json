@@ -3,6 +3,6 @@
   "private": true,
   "description": "Headless-browser smoke test and screenshots for Keepsake. Dev only.",
   "devDependencies": {
-    "playwright-core": "1.65.2"
+    "playwright-core": "1.66.0"
   }
 }
