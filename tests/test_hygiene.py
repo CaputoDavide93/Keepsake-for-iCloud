@@ -99,5 +99,19 @@ class ReadmeTruth(unittest.TestCase):
             '<a href="https://github.com/CaputoDavide93">Davide Caputo</a></sub></p>'))
 
 
+class Workflows(unittest.TestCase):
+    def test_every_action_is_pinned_by_commit_sha(self):
+        for path in sorted((ROOT / ".github" / "workflows").glob("*.yml")):
+            for n, line in enumerate(path.read_text().splitlines(), 1):
+                m = re.search(r"\buses:\s*(\S+)", line)
+                if m and not m.group(1).startswith("./"):
+                    self.assertRegex(m.group(1), r"@[0-9a-f]{40}$",
+                                     f"{path.name}:{n} is not pinned by SHA")
+
+    def test_no_workflow_says_it_is_not_enabled(self):
+        for path in (ROOT / ".github" / "workflows").glob("*.yml"):
+            self.assertNotIn("not yet enabled", path.read_text(), path.name)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -14,7 +14,10 @@
   API never returns it. From then on the hash is the password and
   `KEEPSAKE_PASSWORD` is ignored, so the old value in a `.env` file stops working.
   Every other browser is signed out; the one you changed it in stays in. A wrong
-  current password counts against the same login rate limit.
+  current password counts against the same login rate limit. If `password.json`
+  exists but cannot be read or holds no hash, every login is refused and the log
+  says why; the page never falls back to `KEEPSAKE_PASSWORD` or to no password.
+  `reset-password` replaces the file.
 * **CSRF.** Every state-changing request needs the per-session token in
   `X-CSRF-Token`, a JSON `Content-Type` and, when the browser sends an `Origin`,
   one that matches the `Host`. A form on another site can send none of these.
