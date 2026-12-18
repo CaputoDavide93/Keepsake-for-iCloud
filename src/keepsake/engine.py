@@ -49,6 +49,7 @@ import secrets
 import shutil
 import stat as statmod
 import time
+import unicodedata
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
@@ -69,6 +70,18 @@ DELETED_DIR = ".deleted"
 REMOVED_DIR = ".removed"
 RESTORED_DIR = ".restored"
 RESERVED = (DELETED_DIR, REMOVED_DIR, RESTORED_DIR)
+_RESERVED_FOLDED = frozenset(n.casefold() for n in (*RESERVED, OWNER_FILE))
+
+
+def is_reserved_name(name: str) -> bool:
+    """Is this top-level name one Keepsake keeps for itself? APFS and the iCloud
+    folder ignore letter case, so `.DELETED` is `.deleted` there."""
+    return name.casefold() in _RESERVED_FOLDED
+
+
+def _fold(name: str) -> str:
+    """The name as a case-insensitive, normalisation-insensitive volume sees it."""
+    return unicodedata.normalize("NFC", name).casefold()
 CHUNK = 1024 * 1024
 MTIME_TOLERANCE_NS = 2_000_000_000  # iCloud and SMB round mtimes; 2 s is equal
 SAMPLE = 5
@@ -185,18 +198,32 @@ def scan_source(src_fd: int, patterns: list[str], report: RunReport,
                 except OSError:
                     report.unreadable_dirs += 1
                     continue
-                for entry in entries:
+                kept: dict[str, str] = {}   # folded name -> name, for what is copied
+                for entry in sorted(entries, key=lambda e: e.name):
                     rel = f"{rel_dir}/{entry.name}" if rel_dir else entry.name
                     try:
                         if entry.is_symlink() or is_excluded(rel, patterns):
                             continue
-                        if entry.is_dir(follow_symlinks=False):
-                            stack.append((rel, os.open(entry.name, DIRFLAGS, dir_fd=dfd)))
-                        elif entry.is_file(follow_symlinks=False):
+                        is_dir = entry.is_dir(follow_symlinks=False)
+                        if not is_dir:
+                            if not entry.is_file(follow_symlinks=False):
+                                continue
                             if is_secret_name(entry.name):
                                 if len(report.secrets_skipped) < 10:
                                     report.secrets_skipped.append(rel)
                                 continue
+                        other = kept.setdefault(_fold(entry.name), entry.name)
+                        if other != entry.name:
+                            where = f"{rel_dir!r}" if rel_dir else "its top level"
+                            raise Refused(
+                                f"the source holds {other!r} and {entry.name!r} in "
+                                f"{where}: names that differ only by letter case are "
+                                f"the same name on a Mac volume and would overwrite "
+                                f"each other. Nothing was changed. Rename or exclude "
+                                f"one of them", guard="source")
+                        if is_dir:
+                            stack.append((rel, os.open(entry.name, DIRFLAGS, dir_fd=dfd)))
+                        else:
                             st = entry.stat(follow_symlinks=False)
                             out[rel] = (st.st_size, st.st_mtime_ns)
                             trk.add(rel_dir, 1, st.st_size)
@@ -244,7 +271,7 @@ def scan_dest(job_fd: int, report: RunReport, clean: bool = True,
                     continue
                 for entry in entries:
                     rel = f"{rel_dir}/{entry.name}" if rel_dir else entry.name
-                    if not rel_dir and (entry.name in RESERVED or entry.name == OWNER_FILE):
+                    if not rel_dir and is_reserved_name(entry.name):
                         continue
                     try:
                         if entry.is_symlink():
@@ -577,7 +604,7 @@ def prune_empty_dirs(job_fd: int) -> None:
     symlink. The job's reserved folders are left alone."""
     def walk(dfd: int, top: bool) -> None:
         for name in os.listdir(dfd):
-            if top and name in RESERVED:
+            if top and is_reserved_name(name):
                 continue
             try:
                 st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
@@ -878,7 +905,7 @@ def _plan_sync(cfg: Config, job: Job, report: RunReport, accept_shrink: bool,
                       f"emptied share looks exactly like this); the iCloud copy "
                       f"was left alone", guard="source")
     clash = sorted({r.split("/")[0] for r in source
-                    if r.split("/")[0] in RESERVED or r.split("/")[0] == OWNER_FILE})
+                    if is_reserved_name(r.split("/")[0])})
     if clash:
         raise Refused(f"the source holds {clash[0]!r} at its top level, a name "
                       f"Keepsake keeps for its own use in the iCloud folder; "
