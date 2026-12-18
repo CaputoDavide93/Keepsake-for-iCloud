@@ -1562,10 +1562,15 @@ class Service:
         with self.lock:
             self.queue = [q for q in self.queue if q[0] != name]
             self.running, self.progress, self.track = None, "", None
-            self._record(job, report)
+            events = self._record(job, report)
+        for event in events:    # after the lock: a slow channel must not hold it
+            self.notify(event)
         return True
 
-    def _record(self, job: Job, report: RunReport) -> None:
+    def _record(self, job: Job, report: RunReport) -> List[Dict[str, Any]]:
+        """Write the run into the state (call with `self.lock` held) and return
+        the alerts to send. The caller sends them once the lock is released."""
+        events: List[Dict[str, Any]] = []
         st = self.state.setdefault(job.name, {})
         kept = st.get("dest_bytes", 0)
         kept_evicted = st.get("evicted")
@@ -1600,22 +1605,23 @@ class Service:
         if report.result != "ok" and report.error != before \
                 and not report.cancelled and "failed" in self.cfg.notify_on:
             st["notified_error"] = report.error
-            self.notify({"event": "failed", "job": job.name,
-                         "result": report.result, "message": report.error,
-                         "at": report.started})
+            events.append({"event": "failed", "job": job.name,
+                           "result": report.result, "message": report.error,
+                           "at": report.started})
         elif report.result == "ok" and (before or st.get("stale_alerted")):
             was_stale = st.pop("stale_alerted", None)
             st.pop("notified_error", None)
             if "recovered" in self.cfg.notify_on:
-                self.notify({"event": "recovered", "job": job.name,
-                             "message": ("a run succeeded again after no success "
-                                         "since " + was_stale["since"][:10]
-                                         if isinstance(was_stale, dict)
-                                         else "the last run succeeded"),
-                             "at": report.started})
+                events.append({"event": "recovered", "job": job.name,
+                               "message": ("a run succeeded again after no success "
+                                           "since " + was_stale["since"][:10]
+                                           if isinstance(was_stale, dict)
+                                           else "the last run succeeded"),
+                               "at": report.started})
         if report.result == "ok":
             st.pop("stale_alerted", None)
         self._save_state()
+        return events
 
     def check_stale(self) -> None:
         """Alert, once per outage, when a folder has had no successful run for
