@@ -20,6 +20,7 @@ import getpass
 import hashlib
 import hmac
 import json
+import logging
 import os
 import secrets
 import sys
@@ -29,6 +30,8 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from keepsake.config import ConfigError, atomic_write_json
+
+logger = logging.getLogger(__name__)
 
 MIN_PASSWORD = 10
 MAX_PASSWORD = 256
@@ -99,34 +102,47 @@ class PasswordStore:
         self.lock = threading.Lock()
         self._stamp: Optional[Tuple[int, int, int]] = None
         self._record: Optional[Dict[str, Any]] = None
+        self.broken = ""  # why password.json exists but cannot be used, else ""
 
     def _load(self) -> Optional[Dict[str, Any]]:
-        """The stored record, or None. Re-read only when the file changed."""
+        """The stored record, or None. Re-read only when the file changed.
+
+        A ``password.json`` that exists but cannot be used is not "no password":
+        ``self.broken`` then says why, and it is looked at again on every call
+        (the failure is never cached), so mending the file takes effect at once.
+        """
         try:
             st = self.path.stat()
         except OSError:
-            self._stamp, self._record = None, None
+            self._stamp, self._record, self.broken = None, None, ""
             return None
         stamp = (st.st_ino, st.st_mtime_ns, st.st_size)
-        if stamp != self._stamp:
+        if stamp != self._stamp or self.broken:
+            reason = ""
             try:
                 data = json.loads(self.path.read_text())
-                record = data if isinstance(data, dict) and data.get("hash") else None
-            except (OSError, ValueError):
-                record = None
-            self._stamp, self._record = stamp, record
+                if isinstance(data, dict) and data.get("hash"):
+                    record = data
+                else:
+                    record, reason = None, "it holds no password hash"
+            except (OSError, ValueError) as exc:
+                record, reason = None, f"it cannot be read ({type(exc).__name__})"
+            self.broken = reason
+            # A broken file keeps no stamp, so the next call reads it again.
+            self._stamp = None if reason else stamp
+            self._record = record
         return self._record
 
     @property
     def configured(self) -> bool:
         """Is any password set at all (the page then needs a login)?"""
         with self.lock:
-            return bool(self._load() or self.env_password)
+            return bool(self._load() or self.broken or self.env_password)
 
     @property
     def stored(self) -> bool:
         with self.lock:
-            return self._load() is not None
+            return self._load() is not None or bool(self.broken)
 
     @property
     def epoch(self) -> str:
@@ -140,6 +156,14 @@ class PasswordStore:
         with self.lock:
             record = self._load()
             env = self.env_password
+            broken = self.broken
+        if broken:
+            # Never fall back to the environment password or to no password: the
+            # stored one is unusable, so nobody gets in until it is reset.
+            logger.error("login refused: %s exists but %s; run "
+                         "'python3 -m keepsake reset-password' to set a new one",
+                         FILE_NAME, broken)
+            return False
         if record is not None:
             return check_record(record, given)
         return bool(env) and hmac.compare_digest(given.encode(), env.encode())
