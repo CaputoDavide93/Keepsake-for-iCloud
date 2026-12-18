@@ -37,9 +37,9 @@ from keepsake.config import (
     validate_job,
 )
 from keepsake.engine import (
-    UNVERIFIABLE,
     REMOVED_DIR,
     REMOVED_KEEP_DAYS,
+    UNVERIFIABLE,
     VERIFY_FILES,
     PreviewReport,
     Refused,
