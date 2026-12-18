@@ -6,6 +6,8 @@ project adheres to semantic versioning.
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-18
+
 ### Changed
 - The web page has a new look, Heartbeat: warm amber on deep slate in the dark and amber ink on warm paper in the light. Each folder draws its last 14 nights as a trace (files changed per night as a line, how long the run took as a dotted line, a red ring for a paused, refused or failed night, a grey ring for no run) with the date and what happened above it as you hover or focus a night; the 14 buttons over the drawing keep their names, their single tab stop and the arrow keys. The folder settings page shows the same trace. Deleted files gains a strip with the files kept, their size and the soonest expiry, and a bar showing how much of its time each file has left. A night's detail says how long it took. The side rail, buttons, tabs, pills, dialogs and the first-run checklist use the same colours; links stay blue. Nothing behaves differently, and no API route changed.
 - The page scales with the screen: from a 1280 pixel window it grows the text, the folder cards and the heartbeat traces together, to one and a half times the size on a 2560 pixel screen, instead of staying small. Below that nothing changes.
