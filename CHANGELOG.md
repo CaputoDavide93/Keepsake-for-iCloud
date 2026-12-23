@@ -6,6 +6,9 @@ project adheres to semantic versioning.
 
 ## [Unreleased]
 
+### Changed
+- CI and the release gate run on Python 3.14 (was 3.13). The minimum for a native run stays Python 3.11.
+
 ## [0.1.0] - 2026-12-18
 
 ### Changed
