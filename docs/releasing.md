@@ -21,7 +21,7 @@ the tag after the release changes have been reviewed and merged.
 A push of a tag matching `v*.*.*` starts `.github/workflows/release.yml`. It
 first checks that the tag is exactly `v` plus the version in both version files
 and that `CHANGELOG.md` has a non-empty section for it, so a missing section
-fails within seconds. The workflow then runs `make check` with Python 3.13 and
+fails within seconds. The workflow then runs `make check` with Python 3.14 and
 Ruff 0.8.6, and separately runs `make docker-smoke`. After both jobs pass, it
 extracts the matching changelog section and creates a GitHub release titled
 with the tag. A missing or empty section fails the
